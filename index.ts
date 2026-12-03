@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { existsSync } from "node:fs";
 
 import { readToolConfig } from "./settings.ts";
-import { buildSummaryPrompt, isGithubRepoPath, summarySessionName } from "./summary.ts";
-import { writeChangelogFiles, type ChangelogSource, type ChangelogStore, type UpdateSummary } from "./changelog-store.ts";
+import { buildSummaryPrompt, isGithubRepoPath, summaryMessageLines, summarySessionName } from "./summary.ts";
+import { writeChangelogFiles, type ChangelogSource, type ChangelogStore, type SkippedPackage, type SourceMiss, type UpdateSummary } from "./changelog-store.ts";
 
 import { Box, Text } from "@earendil-works/pi-tui";
 
@@ -16,6 +16,29 @@ const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours cooldown
 /** The npm package that ships the running pi CLI. */
 const PI_PACKAGE = "@earendil-works/pi-coding-agent";
 const PI_DISPLAY_NAME = "pi";
+
+/**
+ * What one fetcher produced. A `null` text alone cannot tell a 404 from a rate limit, so every
+ * fetcher also says why it came back empty and the reason reaches the transcript.
+ */
+type Fetched = { text: string; reason?: undefined } | { text: null; reason: string };
+
+/** Wraps a text result so a caller can `.text` it without a helper at every call site. */
+function fetched(text: string): Fetched {
+  return { text };
+}
+
+function httpFailure(res: Response, on: string): string {
+  if (res.status === 404) return `not found on ${on}`;
+  if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0")) {
+    return `rate limited by ${on}`;
+  }
+  return `HTTP ${res.status} from ${on}`;
+}
+
+function errorReason(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 interface PackageUpdate {
   displayName: string;
@@ -59,15 +82,16 @@ async function getInstalledVersion(packageName: string, agentDir: string): Promi
   }
 }
 
-async function getLatestNpmVersion(packageName: string): Promise<string | null> {
+async function fetchLatestNpmVersion(packageName: string): Promise<Fetched> {
   try {
     const url = `${NPM_REGISTRY}/${encodeURIComponent(packageName)}`;
     const response = await fetch(url, { headers: { Accept: "application/json" } });
-    if (!response.ok) return null;
+    if (!response.ok) return { text: null, reason: httpFailure(response, "npm") };
     const data = (await response.json()) as any;
-    return data["dist-tags"]?.latest ?? null;
-  } catch {
-    return null;
+    const version = data["dist-tags"]?.latest;
+    return version ? fetched(version) : { text: null, reason: "no latest dist-tag on npm" };
+  } catch (err) {
+    return { text: null, reason: errorReason(err) };
   }
 }
 
@@ -103,10 +127,11 @@ function githubRepoFromUrl(repoUrl: string | null | undefined): string | null {
   return match ? match[1].replace(/\.git$/, "") : null;
 }
 
-async function fetchGithubChangelogFile(ownerSlashRepo: string): Promise<string | null> {
+async function fetchGithubChangelogFile(ownerSlashRepo: string): Promise<Fetched> {
   const branches = ["main", "master"];
   const files = ["CHANGELOG.md", "changelog.md", "CHANGELOG", "HISTORY.md", "history.md"];
-  
+  let lastError: string | undefined;
+
   for (const branch of branches) {
     for (const file of files) {
       try {
@@ -115,18 +140,20 @@ async function fetchGithubChangelogFile(ownerSlashRepo: string): Promise<string 
         if (res.ok) {
           const text = await res.text();
           if (text && text.trim().length > 10) {
-            return text;
+            return fetched(text);
           }
+        } else if (res.status !== 404) {
+          lastError = httpFailure(res, "raw.githubusercontent.com");
         }
-      } catch {
-        // check next combination
+      } catch (err) {
+        lastError = errorReason(err);
       }
     }
   }
-  return null;
+  return { text: null, reason: lastError ?? "not found on main or master" };
 }
 
-async function fetchLocalChangelogFile(installPath: string): Promise<string | null> {
+async function fetchLocalChangelogFile(installPath: string): Promise<Fetched> {
   const files = ["CHANGELOG.md", "changelog.md", "CHANGELOG", "HISTORY.md", "history.md"];
   for (const file of files) {
     try {
@@ -134,14 +161,14 @@ async function fetchLocalChangelogFile(installPath: string): Promise<string | nu
       if (existsSync(p)) {
         const text = await readFile(p, "utf-8");
         if (text && text.trim().length > 10) {
-          return text;
+          return fetched(text);
         }
       }
     } catch {
       // check next
     }
   }
-  return null;
+  return { text: null, reason: "no changelog file in the checkout" };
 }
 
 /** `sha date subject` per commit, the shape both compare and recent-commit fetches report. */
@@ -154,20 +181,25 @@ function formatGitHubCommits(commits: any[]): string {
   }).join('\n');
 }
 
+/** Commit count for a formatted log, so a source line says how much it holds before it is read. */
+function commitCount(text: string): number {
+  return text.split("\n").filter(Boolean).length;
+}
+
 /**
  * Recent commits, for packages that publish neither releases, version tags, nor a changelog — the
  * commit log is then the only record of what changed.
  */
-async function fetchGitHubRecentCommits(ownerRepo: string, perPage = 30): Promise<string | null> {
+async function fetchGitHubRecentCommits(ownerRepo: string, perPage = 30): Promise<Fetched> {
   try {
     const url = `https://api.github.com/repos/${ownerRepo}/commits?per_page=${perPage}`;
     const res = await fetch(url, { headers: getGitHubHeaders() });
-    if (!res.ok) return null;
+    if (!res.ok) return { text: null, reason: httpFailure(res, "GitHub") };
     const commits = (await res.json()) as any[];
-    if (!commits.length) return null;
-    return formatGitHubCommits(commits);
-  } catch {
-    return null;
+    if (!commits.length) return { text: null, reason: "no commits in the repository" };
+    return fetched(formatGitHubCommits(commits));
+  } catch (err) {
+    return { text: null, reason: errorReason(err) };
   }
 }
 
@@ -175,7 +207,7 @@ async function fetchGitHubRecentCommits(ownerRepo: string, perPage = 30): Promis
  * The commits between two versions. Only the delta is returned: commits older than the installed
  * version are not part of the update, so they would add noise without answering what changed.
  */
-async function fetchGitHubCommits(ownerRepo: string, base: string, head: string): Promise<string | null> {
+async function fetchGitHubCommits(ownerRepo: string, base: string, head: string): Promise<Fetched> {
   try {
     const headers = getGitHubHeaders();
     let compareUrl = `https://api.github.com/repos/${ownerRepo}/compare/v${base}...v${head}`;
@@ -185,19 +217,21 @@ async function fetchGitHubCommits(ownerRepo: string, base: string, head: string)
       compareUrl = `https://api.github.com/repos/${ownerRepo}/compare/${base}...${head}`;
       compareRes = await fetch(compareUrl, { headers });
     }
-    if (!compareRes.ok) return null;
+    if (!compareRes.ok) return { text: null, reason: httpFailure(compareRes, "GitHub") };
 
     const data = (await compareRes.json()) as any;
-    if (!data.commits || !data.commits.length) return null;
-    return formatGitHubCommits(data.commits.reverse());
-  } catch {
-    return null;
+    if (!data.commits || !data.commits.length) return { text: null, reason: `no commits between ${base} and ${head}` };
+    return fetched(formatGitHubCommits(data.commits.reverse()));
+  } catch (err) {
+    return { text: null, reason: errorReason(err) };
   }
 }
 
 interface NpmPackageDoc {
   repoUrl: string | null;
   readme: string | null;
+  /** Set when the registry could not be read, so a package with no sources says why. */
+  reason?: string;
 }
 
 /** Registry data for one package version: where the source lives and the readme it publishes. */
@@ -205,7 +239,7 @@ async function fetchNpmPackageDoc(packageName: string, version: string): Promise
   try {
     const url = `${NPM_REGISTRY}/${encodeURIComponent(packageName)}/${version}`;
     const response = await fetch(url, { headers: { Accept: "application/json" } });
-    if (!response.ok) return { repoUrl: null, readme: null };
+    if (!response.ok) return { repoUrl: null, readme: null, reason: httpFailure(response, "npm") };
     const data = (await response.json()) as any;
 
     const repo = data.repository;
@@ -217,8 +251,8 @@ async function fetchNpmPackageDoc(packageName: string, version: string): Promise
     }
 
     return { repoUrl, readme: data.readme ?? null };
-  } catch {
-    return { repoUrl: null, readme: null };
+  } catch (err) {
+    return { repoUrl: null, readme: null, reason: errorReason(err) };
   }
 }
 
@@ -236,7 +270,7 @@ async function fetchNpmChangelog(packageName: string, version: string): Promise<
   const githubRepo = githubRepoFromUrl(repoUrl);
   if (githubRepo) {
     const releases = await fetchGitHubReleases(githubRepo);
-    if (releases) return { changelog: releases, repoUrl };
+    if (releases.text !== null) return { changelog: releases.text, repoUrl };
   }
 
   const section = readmeChangelogSection(readme);
@@ -250,54 +284,85 @@ async function fetchNpmChangelog(packageName: string, version: string): Promise<
  * in parallel but are collected in a fixed order so files and prompt stay stable between runs.
  */
 async function collectNpmSources(
-  displayName: string,
+  packageName: string,
   latestVersion: string,
   installedVersion: string | null,
   options: { includeCommits?: boolean } = {},
-): Promise<{ sources: ChangelogSource[]; repoUrl: string | null }> {
-  const { repoUrl, readme } = await fetchNpmPackageDoc(displayName, latestVersion);
+): Promise<{ sources: ChangelogSource[]; missing: SourceMiss[]; repoUrl: string | null }> {
+  const doc = await fetchNpmPackageDoc(packageName, latestVersion);
+  const { readme, repoUrl } = doc;
   const githubRepo = githubRepoFromUrl(repoUrl);
   const includeCommits = options.includeCommits ?? true;
 
-  const [releases, changelogFile, commits] = await Promise.all([
-    githubRepo ? fetchGitHubReleases(githubRepo, installedVersion ?? undefined) : Promise.resolve(null),
-    githubRepo ? fetchGithubChangelogFile(githubRepo) : Promise.resolve(null),
-    githubRepo && includeCommits && installedVersion && installedVersion !== latestVersion
-      ? fetchGitHubCommits(githubRepo, installedVersion, latestVersion)
-      : Promise.resolve(null),
-  ]);
-
   const sources: ChangelogSource[] = [];
-  if (releases) sources.push({ label: "GitHub releases", file: "releases.md", text: releases });
-  if (changelogFile) sources.push({ label: "CHANGELOG.md", file: "changelog.md", text: changelogFile });
-  if (commits) sources.push({ label: `Commits ${installedVersion}...${latestVersion}`, file: "commits.md", text: commits });
+  const missing: SourceMiss[] = [];
+
+  if (!githubRepo) {
+    missing.push({ label: "GitHub releases", reason: doc.reason ?? "npm metadata names no GitHub repository" });
+  } else {
+    const commitsRange = `Commits ${installedVersion ?? "?"}...${latestVersion}`;
+    const commitsOmitted = !includeCommits
+      ? "omitted: the monorepo commit log mixes unrelated packages"
+      : !installedVersion
+        ? "no installed version to compare"
+        : installedVersion === latestVersion
+          ? "installed version is already the latest"
+          : null;
+
+    const [releases, changelogFile, commits] = await Promise.all([
+      fetchGitHubReleases(githubRepo, installedVersion ?? undefined),
+      fetchGithubChangelogFile(githubRepo),
+      commitsOmitted ? Promise.resolve(null) : fetchGitHubCommits(githubRepo, installedVersion!, latestVersion),
+    ]);
+
+    if (releases.text !== null) sources.push({ label: "GitHub releases", file: "releases.md", text: releases.text });
+    else missing.push({ label: "GitHub releases", reason: releases.reason });
+
+    if (changelogFile.text !== null) sources.push({ label: "CHANGELOG.md", file: "changelog.md", text: changelogFile.text });
+    else missing.push({ label: "CHANGELOG.md", reason: changelogFile.reason });
+
+    if (commits === null) missing.push({ label: commitsRange, reason: commitsOmitted! });
+    else if (commits.text !== null) sources.push({ label: `${commitsRange} (${commitCount(commits.text)})`, file: "commits.md", text: commits.text });
+    else missing.push({ label: commitsRange, reason: commits.reason });
+  }
 
   const section = readmeChangelogSection(readme);
-  if (section) sources.push({ label: "npm readme changelog", file: "readme-changelog.md", text: section });
+  if (section) {
+    sources.push({ label: "npm readme changelog", file: "readme-changelog.md", text: section });
+  } else {
+    missing.push({
+      label: "npm readme changelog",
+      reason: readme ? "no changelog section in the readme" : doc.reason ?? "readme not published on npm",
+    });
+  }
 
   // A package can publish nothing: no releases, no tags to compare, no changelog file, no readme
   // section. Without a fallback such a package produces an empty summary, so try the commit log
   // and then the readme before giving up.
   if (sources.length === 0 && githubRepo) {
     const recent = await fetchGitHubRecentCommits(githubRepo);
-    if (recent) {
-      sources.push({ label: "Recent commits (no version tags in the repository)", file: "recent-commits.md", text: recent });
-    }
+    if (recent.text !== null) {
+      sources.push({
+        label: `Recent commits (${commitCount(recent.text)}, no version tags in the repository)`,
+        file: "recent-commits.md",
+        text: recent.text,
+      });
+    } else missing.push({ label: "Recent commits", reason: recent.reason });
   }
   if (sources.length === 0 && readme) {
     sources.push({ label: "npm readme", file: "readme.md", text: readme });
   }
 
-  return { sources, repoUrl };
+  return { sources, missing, repoUrl };
 }
 
-async function fetchGitHubReleases(ownerSlashRepo: string, installedVersion?: string): Promise<string | null> {
+async function fetchGitHubReleases(ownerSlashRepo: string, installedVersion?: string): Promise<Fetched> {
   try {
     const url = `https://api.github.com/repos/${ownerSlashRepo}/releases?per_page=15`;
     const response = await fetch(url, { headers: getGitHubHeaders() });
-    if (!response.ok) return null;
+    if (!response.ok) return { text: null, reason: httpFailure(response, "GitHub") };
     const releases = (await response.json()) as any[];
-    if (!releases.length) return null;
+    if (!releases.length) return { text: null, reason: "no releases published" };
 
     let visible = releases.slice(0, 15);
     if (installedVersion) {
@@ -309,32 +374,34 @@ async function fetchGitHubReleases(ownerSlashRepo: string, installedVersion?: st
       if (installedIndex >= 0) visible = visible.slice(0, installedIndex + 1);
     }
 
-    return visible.map((r: any) => {
+    return fetched(visible.map((r: any) => {
       let title = `## ${r.tag_name} (${r.published_at?.slice(0, 10) ?? "unknown"})`;
       if (installedVersion && (r.tag_name === installedVersion || r.tag_name === `v${installedVersion}`)) {
         title += `  <-- INSTALLED VERSION`;
       }
       return `${title}\n${r.body ?? "No release notes."}`;
-    }).join("\n\n");
-  } catch {
-    return null;
+    }).join("\n\n"));
+  } catch (err) {
+    return { text: null, reason: errorReason(err) };
   }
 }
 
-async function readGitLog(installPath: string, args: string[], pi: ExtensionAPI): Promise<string> {
+async function readGitLog(installPath: string, args: string[], pi: ExtensionAPI): Promise<Fetched> {
   try {
     const res = await pi.exec("git", [...args, "--format=%h %cd %s", "--date=short", "--no-color"], {
       cwd: installPath,
       timeout: 10000,
     });
-    return res.code === 0 ? res.stdout.trim() : "";
-  } catch {
-    return "";
+    const text = res.stdout.trim();
+    if (res.code !== 0) return { text: null, reason: res.stderr.trim().split("\n")[0] || `git log exited ${res.code}` };
+    return text ? fetched(text) : { text: null, reason: "no commits" };
+  } catch (err) {
+    return { text: null, reason: errorReason(err) };
   }
 }
 
 /** Every local source for a git-installed package, one file per source for the model to read. */
-async function collectGitSources(installPath: string, pi: ExtensionAPI): Promise<ChangelogSource[]> {
+async function collectGitSources(installPath: string, pi: ExtensionAPI): Promise<{ sources: ChangelogSource[]; missing: SourceMiss[] }> {
   const [pending, recent, changelog] = await Promise.all([
     readGitLog(installPath, ["log", "HEAD..FETCH_HEAD"], pi),
     readGitLog(installPath, ["log", "-n", "15"], pi),
@@ -342,10 +409,19 @@ async function collectGitSources(installPath: string, pi: ExtensionAPI): Promise
   ]);
 
   const sources: ChangelogSource[] = [];
-  if (pending) sources.push({ label: "New commits (HEAD..FETCH_HEAD)", file: "commits.md", text: pending });
-  if (recent) sources.push({ label: "Recent commits", file: "recent-commits.md", text: recent });
-  if (changelog) sources.push({ label: "CHANGELOG.md", file: "changelog.md", text: changelog });
-  return sources;
+  const missing: SourceMiss[] = [];
+
+  if (pending.text !== null) {
+    sources.push({ label: `New commits (HEAD..FETCH_HEAD: ${commitCount(pending.text)})`, file: "commits.md", text: pending.text });
+  } else missing.push({ label: "New commits (HEAD..FETCH_HEAD)", reason: pending.reason });
+
+  if (recent.text !== null) sources.push({ label: `Recent commits (${commitCount(recent.text)})`, file: "recent-commits.md", text: recent.text });
+  else missing.push({ label: "Recent commits", reason: recent.reason });
+
+  if (changelog.text !== null) sources.push({ label: "CHANGELOG.md", file: "changelog.md", text: changelog.text });
+  else missing.push({ label: "CHANGELOG.md", reason: changelog.reason });
+
+  return { sources, missing };
 }
 
 export default async function (pi: ExtensionAPI) {
@@ -354,46 +430,64 @@ export default async function (pi: ExtensionAPI) {
 
   /** pi itself is not listed in settings.json, so it is compared against the running build. */
   async function checkPiUpdate(): Promise<PackageUpdate | null> {
-    const latestVersion = await getLatestNpmVersion(PI_PACKAGE);
-    if (!latestVersion || !isNewerVersion(latestVersion, VERSION)) return null;
+    const latest = await fetchLatestNpmVersion(PI_PACKAGE);
+    if (latest.text === null || !isNewerVersion(latest.text, VERSION)) return null;
     return {
       displayName: PI_DISPLAY_NAME,
       npmName: PI_PACKAGE,
       source: `npm:${PI_PACKAGE}`,
       type: "npm",
       currentVersion: VERSION,
-      latestVersion,
+      latestVersion: latest.text,
     };
   }
 
-  async function checkUpdates(pi: ExtensionAPI): Promise<PackageUpdate[]> {
+  /** Packages skipped by the check, with a reason, so an absent package is explainable. */
+  async function checkUpdates(pi: ExtensionAPI): Promise<{ updates: PackageUpdate[]; skipped: SkippedPackage[] }> {
     const agentDir = getAgentDir();
     const settingsPath = join(agentDir, "settings.json");
     let packages: any[] = [];
     try {
       packages = JSON.parse(await readFile(settingsPath, "utf-8")).packages ?? [];
-    } catch { return []; }
+    } catch { return { updates: [], skipped: [] }; }
 
+    const skipped: SkippedPackage[] = [];
     const seen = new Set<string>();
     const checks = packages.map(async (pkg): Promise<PackageUpdate | null> => {
       const source = typeof pkg === "string" ? pkg : pkg.source;
       if (!source || seen.has(source)) return null;
       seen.add(source);
 
-      if (source.startsWith("/") || source.startsWith(".") || source.startsWith("file:")) return null;
-      if (source.match(/@\d+\.\d+\.\d+$/)) return null;
+      if (source.startsWith("/") || source.startsWith(".") || source.startsWith("file:")) {
+        skipped.push({ displayName: source, reason: "installed from a local path" });
+        return null;
+      }
+      if (source.match(/@\d+\.\d+\.\d+$/)) {
+        skipped.push({ displayName: source, reason: "pinned to a version" });
+        return null;
+      }
 
       const npmParsed = parseNpmSource(source);
       if (npmParsed) {
         const installedVersion = await getInstalledVersion(npmParsed.name, agentDir);
-        if (!installedVersion) return null;
-        const latestVersion = await getLatestNpmVersion(npmParsed.name);
-        if (!latestVersion || !isNewerVersion(latestVersion, installedVersion)) return null;
+        if (!installedVersion) {
+          skipped.push({ displayName: npmParsed.name, reason: "not installed in the agent directory" });
+          return null;
+        }
+        const latest = await fetchLatestNpmVersion(npmParsed.name);
+        if (latest.text === null) {
+          skipped.push({ displayName: npmParsed.name, reason: `npm registry: ${latest.reason}` });
+          return null;
+        }
+        if (!isNewerVersion(latest.text, installedVersion)) {
+          skipped.push({ displayName: npmParsed.name, reason: `up to date (${installedVersion})` });
+          return null;
+        }
 
         return {
           displayName: npmParsed.name,
           currentVersion: installedVersion,
-          latestVersion,
+          latestVersion: latest.text,
           source,
           type: "npm",
         };
@@ -402,14 +496,22 @@ export default async function (pi: ExtensionAPI) {
       const gitParsed = parseGitSource(source);
       if (gitParsed) {
         const installPath = join(agentDir, "git", gitParsed.host, gitParsed.path);
-        if (!existsSync(installPath)) return null;
-        
+        const displayName = `${gitParsed.host}/${gitParsed.path}`;
+        if (!existsSync(installPath)) {
+          skipped.push({ displayName, reason: "not cloned in the agent directory" });
+          return null;
+        }
+
         try {
-          await pi.exec("git", ["fetch", "--quiet"], { cwd: installPath, timeout: 15000 });
+          const gitFetch = await pi.exec("git", ["fetch", "--quiet"], { cwd: installPath, timeout: 15000 });
+          if (gitFetch.code !== 0) {
+            skipped.push({ displayName, reason: `git fetch exited ${gitFetch.code}` });
+            return null;
+          }
           const res = await pi.exec("git", ["log", "HEAD..FETCH_HEAD", "--oneline"], { cwd: installPath, timeout: 5000 });
           if (res.code === 0 && res.stdout.trim() !== "") {
             return {
-              displayName: `${gitParsed.host}/${gitParsed.path}`,
+              displayName,
               currentVersion: "installed",
               latestVersion: "remote",
               source,
@@ -417,8 +519,14 @@ export default async function (pi: ExtensionAPI) {
               installPath,
             };
           }
-        } catch {}
+          skipped.push({ displayName, reason: "up to date" });
+        } catch (err) {
+          skipped.push({ displayName, reason: `git check failed: ${errorReason(err)}` });
+        }
+        return null;
       }
+
+      skipped.push({ displayName: source, reason: "source type not supported" });
       return null;
     });
 
@@ -427,40 +535,47 @@ export default async function (pi: ExtensionAPI) {
       Promise.all(checks),
     ]);
     const updates = extensionUpdates.filter((r): r is PackageUpdate => r !== null);
-    return piUpdate ? [piUpdate, ...updates] : updates;
+    // The checks run in parallel, so the order they push in is not the settings order.
+    skipped.sort((a, b) => a.displayName.localeCompare(b.displayName));
+    return { updates: piUpdate ? [piUpdate, ...updates] : updates, skipped };
   }
 
   /** Fetches every changelog source for each package with an update waiting. */
-  async function collectUpdateSummaries(): Promise<UpdateSummary[]> {
-    const updates = await checkUpdates(pi);
-    return Promise.all(
+  async function collectUpdateSummaries(): Promise<{ summaries: UpdateSummary[]; skipped: SkippedPackage[] }> {
+    const { updates, skipped } = await checkUpdates(pi);
+    const summaries = await Promise.all(
       updates.map(async (update): Promise<UpdateSummary> => {
+        const base = {
+          displayName: update.displayName,
+          currentVersion: update.currentVersion,
+          latestVersion: update.latestVersion,
+          source: update.source,
+          type: update.type,
+        };
+
         if (update.type === "npm") {
           const packageName = update.npmName ?? update.displayName;
-          const { sources, repoUrl } = await collectNpmSources(
+          const { sources, missing, repoUrl } = await collectNpmSources(
             packageName,
             update.latestVersion,
             update.currentVersion,
             { includeCommits: packageName !== PI_PACKAGE },
           );
-          return {
-            displayName: update.displayName,
-            currentVersion: update.currentVersion,
-            latestVersion: update.latestVersion,
-            repoUrl,
-            sources,
-          };
+          return { ...base, repoUrl, sources, missing };
         }
 
+        const collected = update.installPath
+          ? await collectGitSources(update.installPath, pi)
+          : { sources: [], missing: [{ label: "Local checkout", reason: "install path unknown" }] };
         return {
-          displayName: update.displayName,
-          currentVersion: update.currentVersion,
-          latestVersion: update.latestVersion,
+          ...base,
           repoUrl: update.source ? gitSourceRepoUrl(update.source) : null,
-          sources: update.installPath ? await collectGitSources(update.installPath, pi) : [],
+          installPath: update.installPath,
+          ...collected,
         };
       }),
     );
+    return { summaries, skipped };
   }
 
   pi.on("session_start", async (event, ctx) => {
@@ -472,27 +587,23 @@ export default async function (pi: ExtensionAPI) {
     if (now - lastCheckTime < UPDATE_CHECK_INTERVAL_MS) return;
     lastCheckTime = now;
 
-    checkUpdates(pi).then((results) => {
-      if (results.length === 0) return;
-      const count = results.length;
+    checkUpdates(pi).then(({ updates }) => {
+      if (updates.length === 0) return;
+      const count = updates.length;
       const line = `📦 ${count} package${count > 1 ? 's have' : ' has'} updates — run /update-summary for changelogs`;
       ctx.ui.notify(line, "info");
     }).catch(() => {});
   });
 
   // The injected prompt is mostly paths, so the transcript shows a compact line per package and
-  // expands to the file list.
+  // expands to the file list. The request is part of the compact view: the command line itself
+  // never reaches the transcript.
   pi.registerMessageRenderer<ChangelogStore>("update-summary", (message, { expanded, outputPad }, theme) => {
-    const store = message.details;
+    const store = message.details ?? { dir: "disk", packages: [] };
     const box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
-    const lines = [theme.fg("accent", `📦 Changelogs written to ${store?.dir ?? "disk"}`)];
-
-    for (const pkg of store?.packages ?? []) {
-      lines.push(`${pkg.displayName} ${pkg.currentVersion} → ${pkg.latestVersion}`);
-      if (!expanded) continue;
-      if (pkg.sources.length === 0) lines.push(theme.fg("dim", "  no changelog source fetched"));
-      for (const source of pkg.sources) lines.push(theme.fg("dim", `  ${source.path}`));
-    }
+    const lines = summaryMessageLines(store, expanded).map((line) =>
+      line.style === "plain" ? line.text : theme.fg(line.style, line.text),
+    );
 
     box.addChild(new Text(lines.join("\n"), 0, 0));
     return box;
@@ -508,7 +619,7 @@ export default async function (pi: ExtensionAPI) {
       const instruction = args.trim();
       ctx.ui.notify("Checking installed packages for updates…", "info");
 
-      const summaries = await collectUpdateSummaries();
+      const { summaries, skipped } = await collectUpdateSummaries();
 
       if (summaries.length === 0) {
         // Nothing was fetched, so a typed request would have no files to answer from.
@@ -521,11 +632,15 @@ export default async function (pi: ExtensionAPI) {
 
       let store: ChangelogStore;
       try {
-        store = await writeChangelogFiles(summaries);
+        store = await writeChangelogFiles(summaries, { skipped });
       } catch (err) {
         ctx.ui.notify(`Could not write changelog files: ${(err as Error).message}`, "error");
         return;
       }
+
+      // The store travels with the message as details; the request rides along so the transcript
+      // can show what the user typed and the session file records it.
+      if (instruction) store.request = instruction;
 
       // The full text lives on disk, so only paths and metadata are injected. The message is
       // visible: the user sees where the files went, and details drive the compact renderer.
@@ -564,20 +679,21 @@ export default async function (pi: ExtensionAPI) {
 
       if (isGithubRepoPath(packageName)) {
         const releases = await fetchGitHubReleases(packageName);
-        if (releases) {
+        if (releases.text !== null) {
           return {
-            content: [{ type: "text", text: `## ${packageName} — Recent Releases\n\n${releases}` }],
+            content: [{ type: "text", text: `## ${packageName} — Recent Releases\n\n${releases.text}` }],
             details: { type: "github", owner: packageName.split("/")[0], repo: packageName.split("/")[1] },
           };
         }
         return {
-          content: [{ type: "text", text: `No releases found for ${packageName}` }],
+          content: [{ type: "text", text: `No releases found for ${packageName} (${releases.reason})` }],
           details: { type: "github", owner: packageName.split("/")[0], repo: packageName.split("/")[1] },
         };
       }
 
       const agentDir = getAgentDir();
-      const latestVersion = (await getLatestNpmVersion(packageName)) ?? "unknown";
+      const latest = await fetchLatestNpmVersion(packageName);
+      const latestVersion = latest.text ?? "unknown";
       const installedVersion = await getInstalledVersion(packageName, agentDir);
 
       const { changelog, repoUrl } = await fetchNpmChangelog(

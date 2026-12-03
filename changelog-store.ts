@@ -18,13 +18,31 @@ export interface ChangelogSource {
   text: string;
 }
 
+/** A source that was tried and produced nothing, so an empty result is explainable. */
+export interface SourceMiss {
+  label: string;
+  reason: string;
+}
+
 /** One package with every source the fetchers could produce. */
 export interface UpdateSummary {
   displayName: string;
   currentVersion: string;
   latestVersion: string;
   repoUrl?: string | null;
+  /** `npm:<package>` or `git:<host>/<path>`, the entry in settings.json. */
+  source?: string;
+  type?: "npm" | "git";
+  /** Local checkout of a git-installed package. */
+  installPath?: string;
   sources: ChangelogSource[];
+  missing?: SourceMiss[];
+}
+
+/** A package the update check passed over, kept so the transcript can say why it is absent. */
+export interface SkippedPackage {
+  displayName: string;
+  reason: string;
 }
 
 export interface StoredSource {
@@ -38,7 +56,11 @@ export interface StoredPackage {
   currentVersion: string;
   latestVersion: string;
   repoUrl?: string | null;
+  source?: string;
+  type?: "npm" | "git";
+  installPath?: string;
   sources: StoredSource[];
+  missing?: SourceMiss[];
   /** Explains a package that produced no file, so silence is not read as "nothing changed". */
   note?: string;
 }
@@ -46,6 +68,15 @@ export interface StoredPackage {
 export interface ChangelogStore {
   dir: string;
   packages: StoredPackage[];
+  /**
+   * The text the user typed after the command. Kept in the store because Pi runs extension
+   * commands without adding them to the transcript: the custom message is the only place the
+   * request could show up at all.
+   */
+  request?: string;
+  /** When the fetches started, shown in the transcript so a stale directory is recognisable. */
+  startedAt?: string;
+  skipped?: SkippedPackage[];
 }
 
 /** `@scope/pkg` -> `scope_pkg`, so every package maps to one plain directory name. */
@@ -81,10 +112,15 @@ function uniqueDirName(name: string, used: Set<string>): string {
 
 /**
  * Writes one directory per package with one file per source and returns the paths handed to the
- * model. `dir` is only passed by tests; production runs get a fresh timestamped directory.
+ * model, plus everything that was tried and produced nothing. `dir` is only passed by tests;
+ * production runs get a fresh timestamped directory.
  */
-export async function writeChangelogFiles(summaries: UpdateSummary[], dir?: string): Promise<ChangelogStore> {
-  const root = dir ?? join(tmpdir(), "pi", "update-summary", createRunId());
+export async function writeChangelogFiles(
+  summaries: UpdateSummary[],
+  options: { dir?: string; skipped?: SkippedPackage[]; startedAt?: Date } = {},
+): Promise<ChangelogStore> {
+  const root = options.dir ?? join(tmpdir(), "pi", "update-summary", createRunId());
+  const startedAt = (options.startedAt ?? new Date()).toISOString();
   // The prompt names this directory even when no package produced a file, so it must exist.
   await mkdir(root, { recursive: true });
   const usedNames = new Set<string>();
@@ -108,10 +144,14 @@ export async function writeChangelogFiles(summaries: UpdateSummary[], dir?: stri
       currentVersion: summary.currentVersion,
       latestVersion: summary.latestVersion,
       repoUrl: summary.repoUrl,
+      source: summary.source,
+      type: summary.type,
+      installPath: summary.installPath,
       sources,
+      missing: summary.missing ?? [],
       ...(sources.length === 0 ? { note: "No changelog source could be fetched for this package." } : {}),
     });
   }
 
-  return { dir: root, packages };
+  return { dir: root, packages, startedAt, skipped: options.skipped ?? [] };
 }

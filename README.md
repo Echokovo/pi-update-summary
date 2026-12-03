@@ -34,13 +34,15 @@ pi install ~/pi-update-summary
 /update-summary 顺便向我介绍 pi 1.8.0 的更新        # the same summary, plus that question
 ```
 
-The text only refines the summary. It does not select what to fetch, so a package named in it still needs a pending update to produce files — there is no way to ask for one specific package or repository from this command.
+The text only refines the summary. It does not select what to fetch, so a package named in it still needs a pending update to produce files — there is no way to ask for one specific package or repository from this command. The text is echoed in the transcript as a `📝` line: Pi runs extension commands without adding them to the conversation, so the message the command injects is the only place it can appear.
 
 For npm packages the command collects published GitHub releases, `CHANGELOG.md`, the commits between the installed and latest version, and a changelog section from the readme. Releases older than the installed version are left out. When none of those sources exist it falls back to recent commits and then to the readme. For git-installed packages it reads the pending commits, recent commits, and a local `CHANGELOG.md`.
 
 pi itself is not listed in `settings.json`. The command compares the running build against `@earendil-works/pi-coding-agent` on npm, reports it as `pi` when a newer version exists, and uses GitHub releases only — the repository is a monorepo whose commit log mixes unrelated packages.
 
-Each run writes one directory per package under `os.tmpdir()/pi/update-summary/<run-id>/`, with one file per source (`releases.md`, `changelog.md`, `commits.md`, `readme-changelog.md`, `recent-commits.md`, `readme.md`). Each written source is complete. The injected message is visible in the transcript, expands to the file list, and tells the model to read the files instead of fetching the same sources again over the network. A package where nothing could be fetched is listed without a file, so an empty result is distinguishable from "nothing changed". The directory lives under the OS temp directory and is left in place for the session.
+Each run writes one directory per package under `os.tmpdir()/pi/update-summary/<run-id>/`, with one file per source (`releases.md`, `changelog.md`, `commits.md`, `readme-changelog.md`, `recent-commits.md`, `readme.md`). Each written source is complete. The injected message is visible in the transcript and tells the model to read the files instead of fetching the same sources again over the network.
+
+The transcript shows the run directory and its local start time, the text you typed, and one line per package with its source count and total size. Expanding adds the repository URL, the local checkout of a git-installed package, every file with its label and size, the sources that were tried and came back empty with the reason (`✗ CHANGELOG.md: not found on main or master`, `✗ GitHub releases: rate limited by GitHub`), and the packages the update check skipped with the reason (`up to date (1.2.0)`, `pinned to a version`). A package where nothing could be fetched is listed without a file and carries its reasons, so an empty result is distinguishable from "nothing changed". The directory lives under the OS temp directory and is left in place for the session.
 
 On the first run in a fresh session the command also names the session `[YYMMDD] Update Summary`, so it is easy to spot in the session list.
 

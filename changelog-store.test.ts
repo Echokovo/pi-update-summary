@@ -50,7 +50,7 @@ test("writes one file per source and reports the bytes on disk", async () => {
 					],
 				}),
 			],
-			dir,
+			{ dir },
 		);
 
 		const stored = store.packages[0];
@@ -68,11 +68,35 @@ test("writes one file per source and reports the bytes on disk", async () => {
 
 test("keeps a package without sources fileless and says why", async () => {
 	await withTempDir(async (dir) => {
-		const store = await writeChangelogFiles([summary()], dir);
+		const store = await writeChangelogFiles([summary()], { dir });
 
 		assert.equal(store.packages[0].sources.length, 0);
 		assert.match(store.packages[0].note ?? "", /No changelog source could be fetched/);
 		assert.ok((await stat(store.dir)).isDirectory(), "the directory named in the prompt must exist");
+	});
+});
+
+test("records what was tried, what was skipped, and when the run started", async () => {
+	await withTempDir(async (dir) => {
+		const startedAt = new Date(2026, 0, 5, 16, 7);
+		const store = await writeChangelogFiles(
+			[
+				summary({
+					displayName: "git:github.com/x/y",
+					type: "git",
+					installPath: "/agent/git/github.com/x/y",
+					missing: [{ label: "CHANGELOG.md", reason: "no changelog file in the checkout" }],
+				}),
+			],
+			{ dir, skipped: [{ displayName: "a", reason: "up to date (1.0.0)" }], startedAt },
+		);
+
+		const stored = store.packages[0];
+		assert.equal(stored.type, "git");
+		assert.equal(stored.installPath, "/agent/git/github.com/x/y");
+		assert.deepEqual(stored.missing, [{ label: "CHANGELOG.md", reason: "no changelog file in the checkout" }]);
+		assert.deepEqual(store.skipped, [{ displayName: "a", reason: "up to date (1.0.0)" }]);
+		assert.equal(store.startedAt, startedAt.toISOString());
 	});
 });
 
@@ -83,7 +107,7 @@ test("keeps directory names distinct when package names collide", async () => {
 				summary({ displayName: "a/b", sources: [{ label: "L", file: "x.md", text: "first" }] }),
 				summary({ displayName: "a_b", sources: [{ label: "L", file: "x.md", text: "second" }] }),
 			],
-			dir,
+			{ dir },
 		);
 
 		const [first, second] = store.packages;

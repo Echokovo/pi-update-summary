@@ -463,69 +463,6 @@ export default async function (pi: ExtensionAPI) {
     );
   }
 
-  /** Collects every source for one npm package name or one owner/repo path. */
-  async function collectTargetSummary(target: string): Promise<UpdateSummary[]> {
-    if (target === PI_DISPLAY_NAME || target === PI_PACKAGE) {
-      const latestVersion = (await getLatestNpmVersion(PI_PACKAGE)) ?? "unknown";
-      const { sources, repoUrl } = await collectNpmSources(
-        PI_PACKAGE,
-        latestVersion === "unknown" ? "latest" : latestVersion,
-        VERSION,
-        { includeCommits: false },
-      );
-
-      return [{
-        displayName: PI_DISPLAY_NAME,
-        currentVersion: VERSION,
-        latestVersion,
-        repoUrl,
-        sources,
-      }];
-    }
-
-    if (isGithubRepoPath(target)) {
-      const [releases, changelogFile] = await Promise.all([
-        fetchGitHubReleases(target),
-        fetchGithubChangelogFile(target),
-      ]);
-
-      const sources: ChangelogSource[] = [];
-      if (releases) sources.push({ label: "GitHub releases", file: "releases.md", text: releases });
-      if (changelogFile) sources.push({ label: "CHANGELOG.md", file: "changelog.md", text: changelogFile });
-
-      if (sources.length === 0) {
-        const recent = await fetchGitHubRecentCommits(target);
-        if (recent) {
-          sources.push({ label: "Recent commits (no releases or changelog in the repository)", file: "recent-commits.md", text: recent });
-        }
-      }
-
-      return [{
-        displayName: target,
-        currentVersion: "unknown",
-        latestVersion: "latest",
-        repoUrl: `https://github.com/${target}`,
-        sources,
-      }];
-    }
-
-    const installedVersion = await getInstalledVersion(target, getAgentDir());
-    const latestVersion = (await getLatestNpmVersion(target)) ?? "unknown";
-    const { sources, repoUrl } = await collectNpmSources(
-      target,
-      latestVersion === "unknown" ? "latest" : latestVersion,
-      installedVersion,
-    );
-
-    return [{
-      displayName: target,
-      currentVersion: installedVersion ?? "not installed",
-      latestVersion,
-      repoUrl,
-      sources,
-    }];
-  }
-
   pi.on("session_start", async (event, ctx) => {
     if (event.reason !== "startup") return;
     if (process.env.PI_OFFLINE) return;
@@ -568,13 +505,17 @@ export default async function (pi: ExtensionAPI) {
       if (pi.getSessionName() === undefined && !ctx.sessionManager.getEntries().some((e) => e.type === "message")) {
         pi.setSessionName(summarySessionName(new Date()));
       }
-      const target = args.trim();
-      ctx.ui.notify(target ? `Fetching changelog for ${target}…` : "Checking installed packages for updates…", "info");
+      const instruction = args.trim();
+      ctx.ui.notify("Checking installed packages for updates…", "info");
 
-      const summaries = target ? await collectTargetSummary(target) : await collectUpdateSummaries();
+      const summaries = await collectUpdateSummaries();
 
       if (summaries.length === 0) {
-        ctx.ui.notify(target ? `No changelog found for ${target}` : "No package updates available", "warning");
+        // Nothing was fetched, so a typed request would have no files to answer from.
+        ctx.ui.notify(
+          instruction ? "No package updates available — the extra text has no changelogs to read" : "No package updates available",
+          "warning",
+        );
         return;
       }
 
@@ -591,7 +532,7 @@ export default async function (pi: ExtensionAPI) {
       pi.sendMessage(
         {
           customType: "update-summary",
-          content: buildSummaryPrompt(store),
+          content: buildSummaryPrompt(store, instruction),
           display: true,
           details: store,
         },

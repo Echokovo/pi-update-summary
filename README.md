@@ -25,16 +25,16 @@ pi install ~/pi-update-summary
 
 | Command | Description |
 |---|---|
-| `/update-summary [package]` | Fetch changelogs to local files and ask the model to summarize them from those files |
+| `/update-summary [text]` | Fetch changelogs for every package with a pending update and ask the model to summarize them from those files |
 
-`package` is optional. Without it the command checks every installed package and summarizes the ones with a pending update. With it, the command summarizes exactly one target:
+`text` is optional and free-form. Whatever follows the command is passed to the model as an extra request appended to the summary prompt:
 
 ```
-/update-summary            # every package with a pending update, plus pi itself
-/update-summary pi-task-ui # one npm package
-/update-summary owner/repo # one GitHub repository
-/update-summary pi         # the running pi build
+/update-summary                                   # every package with a pending update, plus pi itself
+/update-summary 顺便向我介绍 pi 1.8.0 的更新        # the same summary, plus that question
 ```
+
+The text only refines the summary. It does not select what to fetch, so a package named in it still needs a pending update to produce files — there is no way to ask for one specific package or repository from this command.
 
 For npm packages the command collects published GitHub releases, `CHANGELOG.md`, the commits between the installed and latest version, and a changelog section from the readme. Releases older than the installed version are left out. When none of those sources exist it falls back to recent commits and then to the readme. For git-installed packages it reads the pending commits, recent commits, and a local `CHANGELOG.md`.
 
@@ -48,7 +48,7 @@ On the first run in a fresh session the command also names the session `[YYMMDD]
 
 `package_changelog` — fetch changelog and release notes for an npm package or GitHub repository. Shows version history and recent changes.
 
-**The tool is not registered by default.** A registered tool is part of every request, even when unused, so the default keeps it out and `/update-summary` does the same job on demand.
+**The tool is not registered by default.** A registered tool is part of every request, even when unused, so the default keeps it out; `/update-summary` covers the pending updates on demand, and this tool is the way to read one named package or repository without an update waiting.
 
 To put the tool back in every request, opt in from `~/.pi/agent/settings.json`:
 

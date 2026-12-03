@@ -71,6 +71,20 @@ test("reads owner/repo as a GitHub path but not a scoped npm name", () => {
 	assert.equal(isGithubRepoPath("owner/repo/extra"), false);
 });
 
+test("appends the text typed after the command as a request of its own", () => {
+	const prompt = buildSummaryPrompt(store(), "顺便向我介绍 pi 1.8.0 的更新");
+
+	assert.ok(prompt.includes("The user added this request to the same run:\n顺便向我介绍 pi 1.8.0 的更新"));
+	assert.match(prompt, /Answer it from the files listed above in the same reply\./);
+	// The request refines the summary, so it must follow the instruction it refines.
+	assert.ok(prompt.indexOf("顺便") > prompt.indexOf("Summarize what changed in each package"));
+});
+
+test("leaves the prompt alone when no text was typed", () => {
+	assert.equal(buildSummaryPrompt(store(), "   "), buildSummaryPrompt(store()));
+	assert.doesNotMatch(buildSummaryPrompt(store()), /The user added this request/);
+});
+
 test("formats the summary session name as [YYMMDD] with the local date", () => {
 	assert.equal(summarySessionName(new Date(2026, 0, 5)), "[260105] Update Summary");
 	assert.equal(summarySessionName(new Date(2026, 11, 31)), "[261231] Update Summary");

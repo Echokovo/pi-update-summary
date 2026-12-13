@@ -97,6 +97,6 @@ Part of the [**pi-share**](https://github.com/Echokovo/pi-share/blob/main/README
 |---|---|
 | [pi-share](https://github.com/Echokovo/pi-share/blob/main/README.en.md) | Lightweight, low-cost Pi configuration (extensions, subagents, observational memory, 500k context cap) |
 | [pi-ssh-tools](https://github.com/Echokovo/pi-ssh-tools/blob/main/README.en.md) | Explicit `/ssh` remote toolset (`ssh_read`, `ssh_write`, `ssh_edit`, `ssh_bash`) |
-| [pi-ask-channel-reminder](https://github.com/Echokovo/pi-ask-channel-reminder/blob/main/README.en.md) | Push IM reminders via `pi-channels` when `ask_user_question` waits too long |
+| [pi-ask-channel-reminder](https://github.com/Echokovo/pi-ask-channel-reminder/blob/master/README.en.md) | Push IM reminders via `pi-channels` when `ask_user_question` waits too long |
 | **pi-update-summary** | This repo — fetch and summarize changelogs for pending Pi package updates on demand |
 | [pi-hide-hf](https://github.com/Echokovo/pi-hide-hf/blob/main/README.en.md) | Hide HuggingFace models when `HF_TOKEN` is present |

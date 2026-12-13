@@ -13,7 +13,6 @@ import { writeChangelogFiles, type ChangelogSource, type ChangelogStore, type Sk
 import { Box, Text } from "@earendil-works/pi-tui";
 
 const NPM_REGISTRY = "https://registry.npmjs.org";
-const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours cooldown
 
 /** The npm package that ships the running pi CLI. */
 const PI_PACKAGE = "@earendil-works/pi-coding-agent";
@@ -429,7 +428,6 @@ async function collectGitSources(installPath: string, pi: ExtensionAPI): Promise
 
 export default async function (pi: ExtensionAPI) {
   const toolConfig = await readToolConfig();
-  let lastCheckTime = 0;
 
   /** pi itself is not listed in settings.json, so it is compared against the running build. */
   async function checkPiUpdate(): Promise<PackageUpdate | null> {
@@ -581,22 +579,9 @@ export default async function (pi: ExtensionAPI) {
     return { summaries, skipped };
   }
 
-  pi.on("session_start", async (event, ctx) => {
-    if (event.reason !== "startup") return;
-    if (process.env.PI_OFFLINE) return;
-    if (!ctx.hasUI) return;
-
-    const now = Date.now();
-    if (now - lastCheckTime < UPDATE_CHECK_INTERVAL_MS) return;
-    lastCheckTime = now;
-
-    checkUpdates(pi).then(({ updates }) => {
-      if (updates.length === 0) return;
-      const count = updates.length;
-      const line = `📦 ${count} package${count > 1 ? 's have' : ' has'} updates — run /update-summary for changelogs`;
-      ctx.ui.notify(line, "info");
-    }).catch(() => {});
-  });
+  // No startup reminder on purpose: Pi already announces packages with updates at startup, so a
+  // second line for the same thing is noise. The check stays on `/update-summary`, where it is
+  // asked for.
 
   // The injected prompt is mostly paths, so the transcript shows a compact line per package and
   // expands to the file list. The request is part of the compact view: the command line itself

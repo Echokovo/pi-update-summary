@@ -48,6 +48,8 @@ The transcript shows the run directory and its local start time, the text you ty
 
 On the first run in a fresh session the command also names the session `[YYMMDD] Update Summary`, so it is easy to spot in the session list.
 
+The extension adds no startup reminder of its own: Pi already announces packages with pending updates when it starts, and a second line saying the same thing only adds noise. The update check runs when `/update-summary` is typed, and `PI_SKIP_VERSION_CHECK=1` silences Pi's own `Update Available` notice if you want the two notices gone.
+
 ## LLM tool
 
 `package_changelog` — fetch changelog and release notes for an npm package or GitHub repository. Shows version history and recent changes.

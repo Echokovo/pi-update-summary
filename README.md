@@ -38,7 +38,7 @@ The text only refines the summary. It does not select what to fetch, so a packag
 
 For npm packages the command collects published GitHub releases, `CHANGELOG.md`, the commits between the installed and latest version, and a changelog section from the readme. Releases older than the installed version are left out. When none of those sources exist it falls back to recent commits and then to the readme. For git-installed packages it reads the pending commits, recent commits, and a local `CHANGELOG.md`.
 
-Requests to `api.github.com` run at most three at a time and are retried once when GitHub answers `429`, or `403` with the quota at zero, waiting out `Retry-After` or `x-ratelimit-reset` up to a minute; a longer window is reported as `rate limited by GitHub` instead of blocking the run. Setting `GITHUB_TOKEN` raises the hourly GitHub quota from 60 to 5000.
+Requests to `api.github.com` run at most three at a time and are retried once when GitHub answers `429`, or `403` with the quota at zero, waiting out `Retry-After` or `x-ratelimit-reset` up to a minute; a longer window is reported as `rate limited by GitHub` instead of blocking the run. The token comes from `GITHUB_TOKEN` or `GH_TOKEN`, and falls back to `gh auth token`, so a machine already logged in with `gh` gets GitHub's 5000/hour quota instead of 60. The token is resolved once per process — after `gh auth login`, restart pi.
 
 pi itself is not listed in `settings.json`. The command compares the running build against `@earendil-works/pi-coding-agent` on npm, reports it as `pi` when a newer version exists, and uses GitHub releases only — the repository is a monorepo whose commit log mixes unrelated packages.
 

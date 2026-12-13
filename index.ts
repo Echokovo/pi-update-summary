@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 
 import { readToolConfig } from "./settings.ts";
 import { githubApiFetch } from "./github-fetch.ts";
+import { resolveGithubToken } from "./github-token.ts";
 import { buildSummaryPrompt, isGithubRepoPath, summaryMessageLines, summarySessionName } from "./summary.ts";
 import { writeChangelogFiles, type ChangelogSource, type ChangelogStore, type SkippedPackage, type SourceMiss, type UpdateSummary } from "./changelog-store.ts";
 
@@ -109,12 +110,13 @@ function isNewerVersion(latest: string, current: string): boolean {
   return false;
 }
 
-function getGitHubHeaders(): Record<string, string> {
+async function getGitHubHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     Accept: "application/vnd.github.v3+json",
     "User-Agent": "pi-coding-agent",
   };
-  const token = process.env.GITHUB_TOKEN;
+  // Exported token first, then whatever `gh auth login` stored on this machine.
+  const token = await resolveGithubToken();
   if (token) {
     headers["Authorization"] = `token ${token}`;
   }
@@ -194,7 +196,7 @@ function commitCount(text: string): number {
 async function fetchGitHubRecentCommits(ownerRepo: string, perPage = 30): Promise<Fetched> {
   try {
     const url = `https://api.github.com/repos/${ownerRepo}/commits?per_page=${perPage}`;
-    const res = await githubApiFetch(url, { headers: getGitHubHeaders() });
+    const res = await githubApiFetch(url, { headers: await getGitHubHeaders() });
     if (!res.ok) return { text: null, reason: httpFailure(res, "GitHub") };
     const commits = (await res.json()) as any[];
     if (!commits.length) return { text: null, reason: "no commits in the repository" };
@@ -210,7 +212,7 @@ async function fetchGitHubRecentCommits(ownerRepo: string, perPage = 30): Promis
  */
 async function fetchGitHubCommits(ownerRepo: string, base: string, head: string): Promise<Fetched> {
   try {
-    const headers = getGitHubHeaders();
+    const headers = await getGitHubHeaders();
     let compareUrl = `https://api.github.com/repos/${ownerRepo}/compare/v${base}...v${head}`;
     let compareRes = await githubApiFetch(compareUrl, { headers });
 
@@ -360,7 +362,7 @@ async function collectNpmSources(
 async function fetchGitHubReleases(ownerSlashRepo: string, installedVersion?: string): Promise<Fetched> {
   try {
     const url = `https://api.github.com/repos/${ownerSlashRepo}/releases?per_page=15`;
-    const response = await githubApiFetch(url, { headers: getGitHubHeaders() });
+    const response = await githubApiFetch(url, { headers: await getGitHubHeaders() });
     if (!response.ok) return { text: null, reason: httpFailure(response, "GitHub") };
     const releases = (await response.json()) as any[];
     if (!releases.length) return { text: null, reason: "no releases published" };

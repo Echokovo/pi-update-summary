@@ -1,62 +1,68 @@
 # pi-update-summary
 
-Fetches changelogs for Pi packages with updates waiting — including pi itself — or for one npm package or GitHub repository, writes every source to local files, and asks the model to summarize them.
+**简体中文** | [English](README.en.md)
+
+按需抓取所有待更新 [Pi](https://github.com/earendil-works/pi) 包（含 `pi` 本体）的变更日志，将完整来源写入本地临时目录，再让模型直接基于本地文件为你汇总更新内容与升级风险。
+
+> 🔗 本插件已收录于 [**pi-share**](https://github.com/Echokovo/pi-share)（一套轻量、低成本的 Pi 配置方案）。
 
 > [!IMPORTANT]
-> This is a fork of [`mblarsen/pi-extensions`](https://github.com/mblarsen/pi-extensions), package [`@mblarsen/pi-update-changelog`](https://www.npmjs.com/package/@mblarsen/pi-update-changelog) by [Michael Bøcker-Larsen](https://github.com/mblarsen). It is extracted from that monorepo and keeps only the on-demand changelog summarizer. The `package_changelog` tool is not registered by default. Everything else is upstream work under the original MIT license.
+> 本仓库基于 [Michael Bøcker-Larsen](https://github.com/mblarsen) 的 [`mblarsen/pi-extensions`](https://github.com/mblarsen/pi-extensions)（[`@mblarsen/pi-update-changelog`](https://www.npmjs.com/package/@mblarsen/pi-update-changelog)）拆出维护，仅保留按需变更摘要能力。默认不注册 `package_changelog` 工具；其余核心实现沿用上游 MIT 协议。
 
-## Install
+## 效果预览
 
-From git:
+默认在对话记录中展示紧凑摘要（每个待更新包占两行），按 `Ctrl+O` 展开可查看仓库地址、每个来源文件大小、未命中的来源原因以及被跳过的包：
+
+![/update-summary 折叠与展开视图对比](docs/assets/transcript-preview.png)
+
+## 安装
+
+从 Git 安装：
 
 ```bash
 pi install git:github.com/Echokovo/pi-update-summary
-pi install git:github.com/Echokovo/pi-update-summary@v0.3.0  # pin a release
+pi install git:github.com/Echokovo/pi-update-summary@v0.3.0  # 锁定指定版本
 ```
 
-Or clone it and point Pi at the directory:
+或克隆到本地后以目录方式安装：
 
 ```bash
 git clone git@github.com:Echokovo/pi-update-summary.git ~/pi-update-summary
 pi install ~/pi-update-summary
 ```
 
-## Usage
+## 用法
 
-| Command | Description |
+| 命令 | 说明 |
 |---|---|
-| `/update-summary [text]` | Fetch changelogs for every package with a pending update and ask the model to summarize them from those files |
+| `/update-summary [附加说明]` | 检查并抓取所有有待更新版本的包变更日志，交由模型基于本地文件汇总 |
 
-`text` is optional and free-form. Whatever follows the command is passed to the model as an extra request appended to the summary prompt:
+`[附加说明]` 可选且自由输入，会作为额外要求追加到总结提示词末尾，并在对话记录中以 `📝` 行回显（Pi 执行扩展命令时不会自动把命令文本写入对话，因此由该行保留你的输入）：
 
+```text
+/update-summary                                   # 汇总全部待更新包及 pi 本体
+/update-summary 顺便向我介绍 pi 1.10.0 的破坏性变更  # 同一份汇总 + 额外回答该问题
 ```
-/update-summary                                   # every package with a pending update, plus pi itself
-/update-summary 顺便向我介绍 pi 1.8.0 的更新        # the same summary, plus that question
-```
 
-The text only refines the summary. It does not select what to fetch, so a package named in it still needs a pending update to produce files — there is no way to ask for one specific package or repository from this command. The text is echoed in the transcript as a `📝` line: Pi runs extension commands without adding them to the conversation, so the message the command injects is the only place it can appear.
+> 附加说明只用于细化总结口径，**不会**改变抓取范围；只有确实存在待更新版本的包才会生成本地文件。若要查询任意单个包/仓库，见下方 [可选 LLM 工具](#可选-llm-工具)。
 
-For npm packages the command collects published GitHub releases, `CHANGELOG.md`, the commits between the installed and latest version, and a changelog section from the readme. Releases older than the installed version are left out. When none of those sources exist it falls back to recent commits and then to the readme. For git-installed packages it reads the pending commits, recent commits, and a local `CHANGELOG.md`.
+## 工作机制与来源采集
 
-Requests to `api.github.com` run at most three at a time and are retried once when GitHub answers `429`, or `403` with the quota at zero, waiting out `Retry-After` or `x-ratelimit-reset` up to a minute; a longer window is reported as `rate limited by GitHub` instead of blocking the run. The token comes from `GITHUB_TOKEN` or `GH_TOKEN`, and falls back to `gh auth token`, so a machine already logged in with `gh` gets GitHub's 5000/hour quota instead of 60. The token is resolved once per process — after `gh auth login`, restart pi.
+- **npm 包**：并行采集 GitHub Releases（过滤掉早于已安装版本的发布）、`CHANGELOG.md`、已安装版本到最新版本之间的 commits，以及 npm README 中的 Changelog 段落；若上述均为空，依次回退至最近 commits 与完整 README。
+- **git 安装包**：读取本地检出目录中的 `HEAD..FETCH_HEAD` 待更新 commits、最近 15 条 commits 与本地 `CHANGELOG.md`。
+- **Pi 本体**：虽不在 `settings.json` 中声明，命令仍会拿当前运行版本与 npm 上的 `@earendil-works/pi-coding-agent` 比对；有新版时以 `pi` 展示，且仅采集 GitHub Releases（避免 monorepo 的 commit log 混入无关子包）。
+- **GitHub API 限流与鉴权**：对 `api.github.com` 最多 3 路并发；遇到 `429` 或余量为 0 的 `403` 时，若 `Retry-After` / `x-ratelimit-reset` 不超过 1 分钟则等待重试一次，更长窗口直接标为 `rate limited by GitHub`。Token 按 `GITHUB_TOKEN` → `GH_TOKEN` → `gh auth token` 顺序读取，进程内只解析一次（执行 `gh auth login` 后需重启 Pi）。
+- **完整落盘不截断**：每次运行在 `os.tmpdir()/pi/update-summary/<run-id>/` 下为每个包建子目录，按来源分别写入完整文件（`releases.md`、`changelog.md`、`commits.md`、`readme-changelog.md`、`recent-commits.md`、`readme.md`），模型直接读盘，不再重复联网。
+- **会话命名与静默启动**：在新会话首次执行 `/update-summary` 时，会自动将会话命名为 `[YYMMDD] Update Summary`。扩展本身不增加启动更新提示（避免与 Pi 自带提示重复）；如想关掉 Pi 自带启动检查，可配置 `PI_SKIP_VERSION_CHECK=1` 或 `PI_OFFLINE=1`。
 
-pi itself is not listed in `settings.json`. The command compares the running build against `@earendil-works/pi-coding-agent` on npm, reports it as `pi` when a newer version exists, and uses GitHub releases only — the repository is a monorepo whose commit log mixes unrelated packages.
+> [!TIP]
+> 设置 `export PI_OFFLINE=1` 可关闭 Pi 启动时的自动包更新检查，改在需要时手动跑 `/update-summary`。
 
-Each run writes one directory per package under `os.tmpdir()/pi/update-summary/<run-id>/`, with one file per source (`releases.md`, `changelog.md`, `commits.md`, `readme-changelog.md`, `recent-commits.md`, `readme.md`). Each written source is complete. The injected message is visible in the transcript and tells the model to read the files instead of fetching the same sources again over the network.
+## 可选 LLM 工具
 
-The transcript shows the run directory and its local start time, the text you typed, and one line per package with its source count and total size. Expanding adds the repository URL, the local checkout of a git-installed package, every file with its label and size, the sources that were tried and came back empty with the reason (`✗ CHANGELOG.md: not found on main or master`, `✗ GitHub releases: rate limited by GitHub`), and the packages the update check skipped with the reason (`up to date (1.2.0)`, `pinned to a version`). A package where nothing could be fetched is listed without a file and carries its reasons, so an empty result is distinguishable from "nothing changed". The directory lives under the OS temp directory and is left in place for the session.
+扩展内含 `package_changelog` 工具（按指定 npm 包名或 `owner/repo` 抓取变更记录与发布说明），**默认不注册**，避免每次对话请求白白携带未使用的工具定义。
 
-On the first run in a fresh session the command also names the session `[YYMMDD] Update Summary`, so it is easy to spot in the session list.
-
-The extension adds no startup reminder of its own: Pi already announces packages with pending updates when it starts, and a second line saying the same thing only adds noise. The update check runs when `/update-summary` is typed, and `PI_SKIP_VERSION_CHECK=1` silences Pi's own `Update Available` notice if you want the two notices gone.
-
-## LLM tool
-
-`package_changelog` — fetch changelog and release notes for an npm package or GitHub repository. Shows version history and recent changes.
-
-**The tool is not registered by default.** A registered tool is part of every request, even when unused, so the default keeps it out; `/update-summary` covers the pending updates on demand, and this tool is the way to read one named package or repository without an update waiting.
-
-To put the tool back in every request, opt in from `~/.pi/agent/settings.json`:
+如需常驻启用，在 `~/.pi/agent/settings.json` 中显式开启并重启 Pi：
 
 ```json
 {
@@ -66,16 +72,31 @@ To put the tool back in every request, opt in from `~/.pi/agent/settings.json`:
 }
 ```
 
-`true` (or `"always"`) registers the tool. `false`, `"auto"`, `"off"`, or no setting at all leaves it unregistered. The legacy `updateChangelog` block is still read when `updateSummary` is absent. An unrecognized value is reported as a warning instead of being guessed at. Restart Pi for a change to take effect.
+- `true` 或 `"always"`：注册工具。
+- `false`、`"auto"`、`"off"` 或未配置：不注册。
+- 当 `updateSummary` 未配置时仍兼容读取旧键 `updateChangelog`；无法识别的值会给出警告提示而非静默猜测。
 
-> [!TIP]
-> Set `export PI_OFFLINE=1` to disable Pi's built-in startup package update check and fetch changelogs on demand with `/update-summary` instead.
-
-## Development
+## 开发与检查
 
 ```bash
 npm ci
 npm run check
 ```
 
-`npm run check` runs the typecheck, the tests, and a `npm pack --dry-run` that verifies which files would be published.
+`npm run check` 会依次运行类型检查（`tsc --noEmit`）、单元测试（`node --test`）以及 `npm pack --dry-run` 校验发布文件清单。
+
+## 许可
+
+MIT — 见 [LICENSE](LICENSE)。
+
+## 相关生态
+
+本插件是 [**pi-share**](https://github.com/Echokovo/pi-share) 配置方案的组成部分，配套自维护扩展如下：
+
+| 仓库 | 说明 |
+|---|---|
+| [pi-share](https://github.com/Echokovo/pi-share) | 轻量、低成本的 Pi 主力配置方案（扩展清单、子代理、观测记忆与 500k 窗口策略） |
+| [pi-ssh-tools](https://github.com/Echokovo/pi-ssh-tools) | 显式 `/ssh` 远程工具集（`ssh_read` / `ssh_write` / `ssh_edit` / `ssh_bash`） |
+| [pi-ask-channel-reminder](https://github.com/Echokovo/pi-ask-channel-reminder) | `ask_user_question` 超时未答时通过 `pi-channels` 推送飞书/钉钉/企微提醒 |
+| **pi-update-summary** | 当前仓库 — 按需抓取待更新包的变更日志并由模型汇总 |
+| [pi-hide-hf](https://github.com/Echokovo/pi-hide-hf) | 有 `HF_TOKEN` 时自动隐藏 HuggingFace 模型 |

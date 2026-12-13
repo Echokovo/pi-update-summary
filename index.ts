@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { existsSync } from "node:fs";
 
 import { readToolConfig } from "./settings.ts";
+import { githubApiFetch } from "./github-fetch.ts";
 import { buildSummaryPrompt, isGithubRepoPath, summaryMessageLines, summarySessionName } from "./summary.ts";
 import { writeChangelogFiles, type ChangelogSource, type ChangelogStore, type SkippedPackage, type SourceMiss, type UpdateSummary } from "./changelog-store.ts";
 
@@ -193,7 +194,7 @@ function commitCount(text: string): number {
 async function fetchGitHubRecentCommits(ownerRepo: string, perPage = 30): Promise<Fetched> {
   try {
     const url = `https://api.github.com/repos/${ownerRepo}/commits?per_page=${perPage}`;
-    const res = await fetch(url, { headers: getGitHubHeaders() });
+    const res = await githubApiFetch(url, { headers: getGitHubHeaders() });
     if (!res.ok) return { text: null, reason: httpFailure(res, "GitHub") };
     const commits = (await res.json()) as any[];
     if (!commits.length) return { text: null, reason: "no commits in the repository" };
@@ -211,11 +212,11 @@ async function fetchGitHubCommits(ownerRepo: string, base: string, head: string)
   try {
     const headers = getGitHubHeaders();
     let compareUrl = `https://api.github.com/repos/${ownerRepo}/compare/v${base}...v${head}`;
-    let compareRes = await fetch(compareUrl, { headers });
+    let compareRes = await githubApiFetch(compareUrl, { headers });
 
     if (!compareRes.ok) {
       compareUrl = `https://api.github.com/repos/${ownerRepo}/compare/${base}...${head}`;
-      compareRes = await fetch(compareUrl, { headers });
+      compareRes = await githubApiFetch(compareUrl, { headers });
     }
     if (!compareRes.ok) return { text: null, reason: httpFailure(compareRes, "GitHub") };
 
@@ -359,7 +360,7 @@ async function collectNpmSources(
 async function fetchGitHubReleases(ownerSlashRepo: string, installedVersion?: string): Promise<Fetched> {
   try {
     const url = `https://api.github.com/repos/${ownerSlashRepo}/releases?per_page=15`;
-    const response = await fetch(url, { headers: getGitHubHeaders() });
+    const response = await githubApiFetch(url, { headers: getGitHubHeaders() });
     if (!response.ok) return { text: null, reason: httpFailure(response, "GitHub") };
     const releases = (await response.json()) as any[];
     if (!releases.length) return { text: null, reason: "no releases published" };
